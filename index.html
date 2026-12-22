@@ -783,11 +783,6 @@
           <p id="deliverStopComments" class="hidden text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 mt-1"></p>
         </div>
 
-        <label class="block text-[11px] font-semibold text-slate-600">
-          Monto en efectivo recibido ($ MXN)
-          <input id="deliverCashAmountInput" type="number" step="1" min="0" inputmode="decimal" placeholder="0" class="mt-1 w-full border border-emerald-200 bg-emerald-50/40 rounded-xl px-3 py-2 text-sm font-bold text-emerald-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/20" />
-        </label>
-
         <p class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Estado de pago</p>
         <div class="grid grid-cols-1 gap-2">
           <button type="button" data-pay="cash" class="pay-choice-btn w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-between shadow-sm transition">
@@ -1401,14 +1396,6 @@
       } else {
         commEl.classList.add("hidden");
       }
-      const _cashIn = document.getElementById("deliverCashAmountInput");
-      if (_cashIn) {
-        const _unitP = Number(state.settings.unitPrice) || 0;
-        const _defAmt = (typeof s.cashAmount === "number" && s.cashAmount > 0)
-          ? s.cashAmount
-          : (_unitP > 0 ? (Number(s.qty) || 0) * _unitP : "");
-        _cashIn.value = _defAmt;
-      }
       document.getElementById("undoDeliverBtn").classList.toggle("hidden", s.status !== "delivered");
       document.getElementById("deliverModal").classList.remove("hidden");
       if (window.lucide) lucide.createIcons();
@@ -1420,13 +1407,8 @@
       s.status = "delivered";
       s.inProgress = false;
       s.paymentStatus = payStatus;
-      if (payStatus === "cash") {
-        const _raw = parseFloat((document.getElementById("deliverCashAmountInput") || {}).value);
-        const _unitP = Number(state.settings.unitPrice) || 0;
-        s.cashAmount = (!isNaN(_raw) && _raw >= 0) ? _raw : ((Number(s.qty) || 0) * _unitP);
-      } else {
-        s.cashAmount = 0;
-      }
+      const _unitP = Number(state.settings.unitPrice) || 0;
+      s.cashAmount = payStatus === "cash" ? (Number(s.qty) || 0) * _unitP : 0;
       const drv = getDriver(s.driverId);
       if (drv && isMapped(s)) {
         recordDriverLocation(drv, s.lat, s.lng, "Entrega");
@@ -1591,7 +1573,7 @@
           totalStops: stObjs.length,
           deliveredUnits: delivUnits,
           totalUnits: totUnits,
-          cashCollected: stObjs.filter(s => s.paymentStatus === "cash").reduce((a, s) => a + (typeof s.cashAmount === "number" && s.cashAmount > 0 ? s.cashAmount : (Number(s.qty) || 0) * (Number(state.settings.unitPrice) || 0)), 0)
+          cashCollected: stObjs.filter(s => s.paymentStatus === "cash").reduce((a, s) => a + ((Number(s.qty) || 0) * (Number(state.settings.unitPrice) || 0)), 0)
         };
       });
       const config = {
@@ -1825,6 +1807,7 @@ function doPost(e) {
         alertThresholdMin: data.config.alertThresholdMin,
         depotLat: data.config.depotLat,
         depotLng: data.config.depotLng,
+        unitPrice: Number(data.config.unitPrice) || 0,
         lang: data.config.lang || "es",
         templates: data.config.templates || null
       }), ts]
@@ -2921,7 +2904,7 @@ function doGet(e) {
         const _unitP = Number(state.settings.unitPrice) || 0;
         const cashTotal = stopObjs
           .filter(s => s.paymentStatus === "cash")
-          .reduce((a, s) => a + (typeof s.cashAmount === "number" && s.cashAmount > 0 ? s.cashAmount : (Number(s.qty) || 0) * _unitP), 0);
+          .reduce((a, s) => a + ((Number(s.qty) || 0) * _unitP), 0);
         const transCnt = stopObjs.filter(s => s.paymentStatus === "transfer").length;
         const unpaidCnt = stopObjs.filter(s => s.paymentStatus === "unpaid").length;
         const units = stopObjs.reduce((a, s) => a + (Number(s.qty) || 0), 0);
