@@ -340,10 +340,13 @@
                 <h2 class="text-xs font-bold uppercase tracking-wider text-slate-500 shrink-0">Conductor</h2>
                 <select id="activeDriverSelect" class="admin-only text-xs font-bold text-slate-900 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 focus:outline-none focus:ring-2 focus:ring-slate-900/10"></select>
               </div>
-              <button id="showAllDriversBtn" class="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[10px] font-semibold text-slate-700 flex items-center gap-1 transition shrink-0">
-                <i data-lucide="users" class="w-3 h-3"></i>
-                <span id="toggleOthersLabel">Ver otros conductores</span>
-              </button>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button id="markDepartureOuterBtn" type="button" class="px-2 py-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-[10px] font-bold text-amber-800 transition shrink-0" title="Marcar o actualizar hora de salida">Marcar salida</button>
+                <button id="showAllDriversBtn" class="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[10px] font-semibold text-slate-700 flex items-center gap-1 transition shrink-0">
+                  <i data-lucide="users" class="w-3 h-3"></i>
+                  <span id="toggleOthersLabel">Ver otros conductores</span>
+                </button>
+              </div>
             </div>
             <div id="driverCardsContainer" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2 max-h-[420px] overflow-y-auto thin-scroll pr-0.5"></div>
           </div>
@@ -390,9 +393,9 @@
                 </div>
               </div>
               <div id="hudButtonsRow" class="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-1 border-t border-slate-100">
-                <button type="button" id="hudWaBtn" class="px-1.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold truncate">Avisar WA</button>
+                <button type="button" id="hudWaBtn" class="px-1.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold leading-tight">Avisar por Whatsapp</button>
                 <button type="button" id="hudStartBtn" class="px-1.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[10px] font-semibold truncate">Iniciar próxima</button>
-                <button type="button" id="hud5mBtn" class="px-1.5 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[10px] font-bold truncate">5m Alert</button>
+                <button type="button" id="hud5mBtn" class="px-1.5 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[10px] font-bold leading-tight">Enviar Aviso de 5 min.</button>
                 <button type="button" id="hudDeliveredBtn" class="px-1.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-semibold truncate">Pan Entregado</button>
               </div>
             </div>
@@ -1117,7 +1120,11 @@
           status: "idle",
           stops: [],
           totalDistKm: 0,
-          totalDurationMin: 0
+          totalDurationMin: 0,
+          kmTraveled: 0,
+          departureAt: "",
+          lastOdoLat: null,
+          lastOdoLng: null
         });
       }
       return list;
@@ -1240,7 +1247,17 @@
       state.settings.numDrivers = n;
       if (!keepSim) stopSimulation();
 
+      const _prevDrivers = Array.isArray(state.drivers) ? state.drivers : [];
       state.drivers = createDrivers(n);
+      state.drivers.forEach(d => {
+        const old = _prevDrivers.find(p => p.id === d.id);
+        if (old) {
+          d.kmTraveled = Number(old.kmTraveled) || 0;
+          d.departureAt = old.departureAt || "";
+          d.lastOdoLat = typeof old.lastOdoLat === "number" ? old.lastOdoLat : null;
+          d.lastOdoLng = typeof old.lastOdoLng === "number" ? old.lastOdoLng : null;
+        }
+      });
       const mapped = state.deliveries.filter(isMapped);
       const unmapped = state.deliveries.filter(d => !isMapped(d));
 
@@ -1406,6 +1423,10 @@
       stopObjs.forEach(s => { s.inProgress = false; });
       next.inProgress = true;
       drv.status = "en_route";
+      if (!drv.departureAt) {
+        const _n = new Date();
+        drv.departureAt = `${String(_n.getHours()).padStart(2, "0")}:${String(_n.getMinutes()).padStart(2, "0")}`;
+      }
       state.selectedDriverId = drv.id;
       recalculateETAs();
       safeSave();
@@ -1437,11 +1458,58 @@
 
     function recordDriverLocation(drv, lat, lng, source = "GPS") {
       if (!drv) return;
-      drv.lat = Number(lat);
-      drv.lng = Number(lng);
+      const newLat = Number(lat);
+      const newLng = Number(lng);
+      if (isNaN(newLat) || isNaN(newLng)) return;
+      if (source === "GPS" || source === "GPS vivo") {
+        if (typeof drv.lastOdoLat === "number" && typeof drv.lastOdoLng === "number") {
+          const deltaKm = haversineKm(drv.lastOdoLat, drv.lastOdoLng, newLat, newLng);
+          if (deltaKm >= 0.025 && deltaKm <= 10) {
+            drv.kmTraveled = (Number(drv.kmTraveled) || 0) + deltaKm;
+            drv.lastOdoLat = newLat;
+            drv.lastOdoLng = newLng;
+          } else if (deltaKm > 10) {
+            // Re-anclar odómetro si hubo un salto muy grande (p.ej. primera lectura real)
+            drv.lastOdoLat = newLat;
+            drv.lastOdoLng = newLng;
+          }
+        } else {
+          drv.lastOdoLat = newLat;
+          drv.lastOdoLng = newLng;
+        }
+      }
+      drv.lat = newLat;
+      drv.lng = newLng;
       const now = new Date();
       drv.lastLocationTime = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
       drv.lastLocationSource = source;
+    }
+
+    function markDriverDeparture(driverId) {
+      const drv = getDriver(driverId);
+      if (!drv) return;
+      const now = new Date();
+      drv.departureAt = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+      if (navigator.geolocation) {
+        navigator.geolocation.getCurrentPosition(pos => {
+          recordDriverLocation(drv, pos.coords.latitude, pos.coords.longitude, "GPS");
+          safeSave();
+          renderDriverCards();
+          renderDriverHud();
+          pushStatusToSheet(null, drv, true);
+        }, () => {
+          safeSave();
+          renderDriverCards();
+          renderDriverHud();
+          pushStatusToSheet(null, drv, true);
+        });
+      } else {
+        safeSave();
+        renderDriverCards();
+        renderDriverHud();
+        pushStatusToSheet(null, drv, true);
+      }
+      showToast(`Hora de salida de ${drv.name}: ${drv.departureAt}`, "success");
     }
 
     function getStatusSheetPayload(targetStop = null, targetDriver = null) {
@@ -1462,13 +1530,25 @@
           comments: d.comments || ""
         };
       });
-      const drivers = state.drivers.map(d => ({
-        name: d.name,
-        lat: Number(d.lat.toFixed(6)),
-        lng: Number(d.lng.toFixed(6)),
-        time: d.lastLocationTime || "",
-        source: d.lastLocationSource || "HQ"
-      }));
+      const drivers = state.drivers.map(d => {
+        const stObjs = (d.stops || []).map(getDelivery).filter(Boolean);
+        const delivCnt = stObjs.filter(s => s.status === "delivered").length;
+        const totUnits = stObjs.reduce((a, s) => a + (Number(s.qty) || 0), 0);
+        const delivUnits = stObjs.filter(s => s.status === "delivered").reduce((a, s) => a + (Number(s.qty) || 0), 0);
+        return {
+          name: d.name,
+          lat: Number(d.lat.toFixed(6)),
+          lng: Number(d.lng.toFixed(6)),
+          time: d.lastLocationTime || "",
+          source: d.lastLocationSource || "HQ",
+          kmTraveled: Number((Number(d.kmTraveled) || 0).toFixed(2)),
+          departureAt: d.departureAt || "",
+          deliveredCount: delivCnt,
+          totalStops: stObjs.length,
+          deliveredUnits: delivUnits,
+          totalUnits: totUnits
+        };
+      });
       const config = {
         driverNames: state.settings.driverNames || {},
         users: state.settings.users || [],
@@ -1555,6 +1635,12 @@
               drv.lng = dr.lng;
               drv.lastLocationTime = dr.time || drv.lastLocationTime;
               drv.lastLocationSource = dr.source || "Sheet";
+              if (typeof dr.kmTraveled === "number" && !isNaN(dr.kmTraveled)) {
+                drv.kmTraveled = Math.max(Number(drv.kmTraveled) || 0, dr.kmTraveled);
+              }
+              if (dr.departureAt && !drv.departureAt) {
+                drv.departureAt = String(dr.departureAt);
+              }
             }
           });
         }
@@ -1659,14 +1745,18 @@ function doPost(e) {
   ];
   sumSh.getRange(1, 1, summary.length, 2).setValues(summary);
 
-  const drvHeaders = [["Conductor","Ultima Lat,Lng","Hora","Origen","Mapa"]];
-  sumSh.getRange(12, 1, 1, 5).setValues(drvHeaders);
+  const drvHeaders = [["Conductor","Ultima Lat,Lng","Hora","Origen","Mapa","Kms Recorridos","Hora Salida","Entregas","Panes Entregados"]];
+  sumSh.getRange(12, 1, 1, 9).setValues(drvHeaders);
   const drvRows = (data.drivers || []).map(d => [
     d.name, d.lat + "," + d.lng, d.time, d.source,
-    '=HYPERLINK("https://www.google.com/maps?q=' + d.lat + ',' + d.lng + '","Ver Maps")'
+    '=HYPERLINK("https://www.google.com/maps?q=' + d.lat + ',' + d.lng + '","Ver Maps")',
+    Number(d.kmTraveled || 0),
+    d.departureAt || "",
+    (d.deliveredCount || 0) + "/" + (d.totalStops || 0),
+    (d.deliveredUnits || 0) + "/" + (d.totalUnits || 0)
   ]);
   if (drvRows.length > 0) {
-    sumSh.getRange(13, 1, drvRows.length, 5).setValues(drvRows);
+    sumSh.getRange(13, 1, drvRows.length, 9).setValues(drvRows);
   }
 
   // 3. Hoja "Config" (nombres de conductores, usuarios/roles, Client ID y ajustes)
@@ -1686,7 +1776,9 @@ function doPost(e) {
         stopServiceMin: data.config.stopServiceMin,
         alertThresholdMin: data.config.alertThresholdMin,
         depotLat: data.config.depotLat,
-        depotLng: data.config.depotLng
+        depotLng: data.config.depotLng,
+        lang: data.config.lang || "es",
+        templates: data.config.templates || null
       }), ts]
     ];
     cfgSh.getRange(1, 1, cfgRows.length, 3).setValues(cfgRows);
@@ -1739,10 +1831,18 @@ function doGet(e) {
   const sumSh = ss.getSheetByName(SUMMARY_SHEET);
   const drivers = [];
   if (sumSh && sumSh.getLastRow() >= 13) {
-    const drvVals = sumSh.getRange(13, 1, Math.max(1, sumSh.getLastRow() - 12), 4).getValues();
+    const drvVals = sumSh.getRange(13, 1, Math.max(1, sumSh.getLastRow() - 12), 9).getValues();
     drvVals.filter(r => r[0]).forEach(r => {
       const parts = String(r[1] || "").split(",");
-      drivers.push({ name: r[0], lat: parseFloat(parts[0]), lng: parseFloat(parts[1]), time: r[2], source: r[3] });
+      drivers.push({
+        name: r[0],
+        lat: parseFloat(parts[0]),
+        lng: parseFloat(parts[1]),
+        time: r[2],
+        source: r[3],
+        kmTraveled: Number(r[5]) || 0,
+        departureAt: r[6] ? String(r[6]) : ""
+      });
     });
   }
   let config = null;
@@ -2027,7 +2127,11 @@ function doGet(e) {
       const activeStop = stopObjs.find(s => s.inProgress && s.status !== "delivered");
       const next = activeStop || stopObjs.find(s => s.status !== "delivered");
 
-      document.getElementById("hudDriverTitle").textContent = `${drv.name} · ${liveGpsWatchId !== null ? "GPS en vivo" : (drv.lastLocationSource || "HQ")}`;
+      const _hDone = stopObjs.filter(s => s.status === "delivered").length;
+      const _hUnits = stopObjs.reduce((a, s) => a + (Number(s.qty) || 0), 0);
+      const _hUnitsDone = stopObjs.filter(s => s.status === "delivered").reduce((a, s) => a + (Number(s.qty) || 0), 0);
+      const _hKm = (Number(drv.kmTraveled) || 0).toFixed(1);
+      document.getElementById("hudDriverTitle").textContent = `${drv.name} · ${_hKm}km · ${_hDone}/${stopObjs.length}e · ${_hUnitsDone}/${_hUnits}p${drv.departureAt ? " · Sal " + drv.departureAt : ""}`;
       const row = document.getElementById("hudButtonsRow");
       if (!next) {
         document.getElementById("hudNextName").textContent = "Ruta completada 🎉";
@@ -2046,10 +2150,10 @@ function doGet(e) {
       const startBtn = document.getElementById("hudStartBtn");
       startBtn.textContent = activeStop ? "En camino…" : "Iniciar próxima";
       const b5m = document.getElementById("hud5mBtn");
-      b5m.textContent = next.etaAlertSent ? "5m Sent" : "5m Alert";
+      b5m.textContent = next.etaAlertSent ? "Aviso 5m enviado" : "Enviar Aviso de 5 min.";
       b5m.className = next.etaAlertSent
-        ? "px-1.5 py-2 rounded-lg bg-slate-200 text-slate-600 text-[10px] font-bold truncate"
-        : "px-1.5 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[10px] font-bold truncate";
+        ? "px-1.5 py-2 rounded-lg bg-slate-200 text-slate-600 text-[10px] font-bold leading-tight"
+        : "px-1.5 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[10px] font-bold leading-tight";
     }
 
     function toggleDriverHud(forceState = null) {
@@ -2353,7 +2457,7 @@ function doGet(e) {
       const msgBox = document.getElementById("waModalMsgText");
       const openLink = document.getElementById("waModalOpenLink");
 
-      title.textContent = type === "arrival" ? `5m Alert · ${s.name}` : `Avisar WA · ${s.name}`;
+      title.textContent = type === "arrival" ? `Enviar Aviso de 5 min. · ${s.name}` : `Avisar por Whatsapp · ${s.name}`;
       sub.textContent = "Consultando tráfico real en Google Maps...";
       loading.classList.remove("hidden");
       ready.classList.add("hidden");
@@ -2748,6 +2852,17 @@ function doGet(e) {
         selEl.innerHTML = state.drivers.map(d => `<option value="${d.id}">${d.name}</option>`).join("");
         if (activeId) selEl.value = String(activeId);
       }
+      const depOuterBtn = document.getElementById("markDepartureOuterBtn");
+      if (depOuterBtn) {
+        const curDrv = getDriver(activeId);
+        if (curDrv && curDrv.departureAt) {
+          depOuterBtn.textContent = `Salida: ${curDrv.departureAt}`;
+          depOuterBtn.className = "px-2 py-1 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-[10px] font-bold text-emerald-800 transition shrink-0";
+        } else {
+          depOuterBtn.textContent = "Marcar salida";
+          depOuterBtn.className = "px-2 py-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-[10px] font-bold text-amber-800 transition shrink-0";
+        }
+      }
       const driversToRender = state.showOtherDrivers
         ? state.drivers
         : state.drivers.filter(d => d.id === activeId);
@@ -2758,6 +2873,8 @@ function doGet(e) {
         const transCnt = stopObjs.filter(s => s.paymentStatus === "transfer").length;
         const unpaidCnt = stopObjs.filter(s => s.paymentStatus === "unpaid").length;
         const units = stopObjs.reduce((a, s) => a + (Number(s.qty) || 0), 0);
+        const unitsDone = stopObjs.filter(s => s.status === "delivered").reduce((a, s) => a + (Number(s.qty) || 0), 0);
+        const kmDone = (Number(drv.kmTraveled) || 0).toFixed(1);
         const pct = stopObjs.length > 0 ? Math.round((done / stopObjs.length) * 100) : 0;
         const activeStop = stopObjs.find(s => s.inProgress && s.status !== "delivered");
         const next = activeStop || stopObjs.find(s => s.status !== "delivered");
@@ -2780,22 +2897,40 @@ function doGet(e) {
             <div class="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden my-1.5">
               <div class="h-full rounded-full transition-all duration-300" style="width:${pct}%;background:${drv.color}"></div>
             </div>
-            <div class="flex items-center justify-between text-[10px] text-slate-500 mb-2">
-              <span class="truncate">${next ? `${activeStop ? "En ruta" : "Próx."}: <b class="text-slate-700">${escapeHtml(next.name)}</b> (${next.lastEtaMin ?? "--"}m)` : (stopObjs.length ? "Ruta completada" : "Sin paradas")}</span>
-              <span class="shrink-0 ml-1">${units}u &middot; ~${drv.totalDurationMin}m</span>
+            <div class="flex items-center justify-between text-[10px] text-slate-500 mb-1.5">
+              <span class="truncate">${next ? `${activeStop ? "En ruta" : "Próx."}: <b class="text-slate-700">${escapeHtml(next.name)}</b> · <b class="text-amber-700">${next.qty} ${Number(next.qty) === 1 ? "pan" : "panes"}</b> (${next.lastEtaMin ?? "--"}m)` : (stopObjs.length ? "Ruta completada" : "Sin paradas")}</span>
+              <span class="shrink-0 ml-1">~${drv.totalDurationMin}m</span>
+            </div>
+            <div class="grid grid-cols-4 gap-1 mb-2">
+              <div class="bg-white border border-slate-200 rounded-lg px-1.5 py-1 text-center">
+                <div class="text-[8px] uppercase font-semibold text-slate-400">Kms rec.</div>
+                <div class="text-[11px] font-bold text-slate-900 tabular-nums">${kmDone}</div>
+              </div>
+              <div class="bg-white border border-slate-200 rounded-lg px-1.5 py-1 text-center">
+                <div class="text-[8px] uppercase font-semibold text-slate-400">Salida</div>
+                <div class="text-[11px] font-bold text-slate-900 tabular-nums">${drv.departureAt || "--:--"}</div>
+              </div>
+              <div class="bg-white border border-slate-200 rounded-lg px-1.5 py-1 text-center">
+                <div class="text-[8px] uppercase font-semibold text-slate-400">Entregas</div>
+                <div class="text-[11px] font-bold text-slate-900 tabular-nums">${done}/${stopObjs.length}</div>
+              </div>
+              <div class="bg-white border border-slate-200 rounded-lg px-1.5 py-1 text-center">
+                <div class="text-[8px] uppercase font-semibold text-slate-400">Panes</div>
+                <div class="text-[11px] font-bold text-emerald-700 tabular-nums">${unitsDone}/${units}</div>
+              </div>
             </div>
             ${next ? `
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-1.5 border-t border-slate-100">
-              <button type="button" data-card-wa-stop="${next.id}" class="card-wa-btn px-1.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold transition truncate" title="Calcular ETA real desde tu GPS y avisar por WhatsApp">
-                Avisar WA
+            <div class="grid grid-cols-2 gap-1.5 pt-1.5 border-t border-slate-100">
+              <button type="button" data-card-wa-stop="${next.id}" class="card-wa-btn px-2 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold transition leading-tight" title="Calcular ETA real desde tu GPS y avisar por WhatsApp">
+                Avisar por Whatsapp
               </button>
-              <button type="button" data-start-driver="${drv.id}" class="start-next-btn px-1.5 py-1.5 rounded-lg ${activeStop ? "bg-blue-50 text-blue-700 border border-blue-200" : "bg-slate-900 hover:bg-slate-800 text-white"} text-[10px] font-semibold transition truncate">
+              <button type="button" data-start-driver="${drv.id}" class="start-next-btn px-2 py-2 rounded-lg ${activeStop ? "bg-blue-50 text-blue-700 border border-blue-200" : "bg-slate-900 hover:bg-slate-800 text-white"} text-[10px] font-semibold transition leading-tight">
                 ${activeStop ? "En camino…" : "Iniciar próxima"}
               </button>
-              <button type="button" data-card-5m-stop="${next.id}" class="card-5m-btn px-1.5 py-1.5 rounded-lg ${next.etaAlertSent ? "bg-slate-200 text-slate-600" : "bg-red-600 hover:bg-red-700 text-white"} text-[10px] font-bold transition truncate" title="Enviar aviso de llegada en 5 minutos por WhatsApp">
-                ${next.etaAlertSent ? "5m Sent" : "5m Alert"}
+              <button type="button" data-card-5m-stop="${next.id}" class="card-5m-btn px-2 py-2 rounded-lg ${next.etaAlertSent ? "bg-slate-200 text-slate-600" : "bg-red-600 hover:bg-red-700 text-white"} text-[10px] font-bold transition leading-tight" title="Enviar aviso de llegada en 5 minutos por WhatsApp">
+                ${next.etaAlertSent ? "Aviso 5m enviado" : "Enviar Aviso de 5 min."}
               </button>
-              <button type="button" data-deliver-stop="${next.id}" class="deliver-modal-btn px-1.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-semibold transition truncate">
+              <button type="button" data-deliver-stop="${next.id}" class="deliver-modal-btn px-2 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-semibold transition leading-tight">
                 Pan Entregado
               </button>
             </div>` : ""}
@@ -3502,6 +3637,11 @@ function doGet(e) {
         fitMapBounds();
         showToast(state.showOtherDrivers ? "Mostrando ubicación de los otros conductores" : "Vista enfocada solo en tu ruta", "info");
       };
+      const _depOuter = document.getElementById("markDepartureOuterBtn");
+      if (_depOuter) _depOuter.addEventListener("click", () => {
+        const id = state.selectedDriverId || (state.drivers[0] ? state.drivers[0].id : null);
+        if (id) markDriverDeparture(id);
+      });
       document.getElementById("showAllDriversBtn").addEventListener("click", toggleOthers);
       document.getElementById("showOthersMapChk").addEventListener("change", e => {
         state.showOtherDrivers = e.target.checked;
