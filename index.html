@@ -2274,6 +2274,10 @@ function doGet(e) {
           pLat = s.lat;
           pLng = s.lng;
         }
+        // Incluir el regreso al punto de inicio (HQ) al terminar todas las entregas
+        if (drv.stops.length > 0 && (pLat !== state.settings.depotLat || pLng !== state.settings.depotLng)) {
+          fullRouteKm += roadKm(pLat, pLng, state.settings.depotLat, state.settings.depotLng);
+        }
         drv.totalDistKm = fullRouteKm;
         drv.totalDurationMin = Math.round((fullRouteKm / speedKmh) * 60 + drv.stops.length * serviceMin);
         if (pendingCount === 0 && drv.stops.length > 0) {
@@ -2666,6 +2670,18 @@ function doGet(e) {
             opacity: 0.78,
             dashArray: state.selectedDriverId ? null : "6 6"
           }).addTo(map);
+          const lastPt = coords[coords.length - 1];
+          const depotPt = [state.settings.depotLat, state.settings.depotLng];
+          if (haversineKm(lastPt[0], lastPt[1], depotPt[0], depotPt[1]) > 0.05) {
+            const retLine = L.polyline([lastPt, depotPt], {
+              color: drv.color,
+              weight: 3,
+              opacity: 0.55,
+              dashArray: "6 8"
+            }).addTo(map);
+            retLine.bindTooltip(`Regreso a inicio (HQ) · ${roadKm(lastPt[0], lastPt[1], depotPt[0], depotPt[1]).toFixed(1)} km`, { sticky: true });
+            routeLayers["ret_" + drv.id] = retLine;
+          }
         }
 
         const dm = L.marker([drv.lat, drv.lng], {
@@ -2693,6 +2709,7 @@ function doGet(e) {
             if (st && isMapped(st)) oCoords.push([st.lat, st.lng]);
           });
           if (oCoords.length > 1) {
+            oCoords.push([state.settings.depotLat, state.settings.depotLng]);
             routeLayers["other_" + other.id] = L.polyline(oCoords, {
               color: other.color,
               weight: 2,
@@ -3109,7 +3126,26 @@ function doGet(e) {
             </div>
           </div>
         `;
-      }).join("");
+      }).join("") + (() => {
+        if (!state.selectedDriverId) return "";
+        const drv = getDriver(state.selectedDriverId);
+        const lastMapped = [...stops].reverse().find(isMapped);
+        if (!drv || !lastMapped) return "";
+        const retKm = roadKm(lastMapped.lat, lastMapped.lng, state.settings.depotLat, state.settings.depotLng);
+        const speedKmh = Math.max(5, Number(state.settings.avgSpeedKmh) || 28);
+        const retMin = Math.max(1, Math.round((retKm / speedKmh) * 60));
+        return `
+          <div class="p-2.5 bg-slate-50 border-t border-dashed border-slate-300 flex items-center gap-2">
+            <span class="w-6 h-6 rounded-full bg-slate-800 text-white text-[10px] font-bold flex items-center justify-center shrink-0">HQ</span>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center justify-between gap-1">
+                <span class="text-xs font-bold text-slate-800 truncate">Regreso al punto de inicio (HQ)</span>
+                <span class="text-[11px] font-semibold text-slate-600 tabular-nums shrink-0">${retKm.toFixed(1)} km · ~${retMin}m</span>
+              </div>
+              <p class="text-[10px] text-slate-500 truncate">${escapeHtml(state.settings.depotAddress || "Estanque 238, La Fama, Santa Catarina")}</p>
+            </div>
+          </div>`;
+      })();
 
       container.querySelectorAll(".focus-stop-btn").forEach(btn => {
         btn.addEventListener("click", () => {
