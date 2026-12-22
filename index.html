@@ -571,6 +571,10 @@
             Road Distance Factor (vs. straight line)
             <input id="roadFactorInput" type="number" step="0.05" min="1.0" max="2.0" class="mt-1 w-full border border-slate-200 rounded-lg px-2 py-1.5 text-xs font-medium text-slate-900" />
           </label>
+          <label class="block text-[11px] font-medium text-slate-600">
+            Precio por pan ($ MXN, para calcular efectivo)
+            <input id="unitPriceInput" type="number" step="1" min="0" placeholder="Ej. 350" class="mt-1 w-full border border-slate-200 rounded-lg px-2 py-1.5 text-xs font-medium text-slate-900" />
+          </label>
           <button id="applyDepotBtn" class="w-full py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold">Update Depot &amp; Re-Optimize</button>
           <hr class="border-slate-100" />
           <div class="space-y-2">
@@ -581,7 +585,8 @@
           </div>
           <hr class="border-slate-100" />
           <div class="space-y-2">
-            <p class="text-xs font-semibold text-slate-700">Dataset</p>
+            <p class="text-xs font-semibold text-slate-700">Dataset y reinicio diario</p>
+            <button id="resetDayBtn" type="button" class="admin-only w-full py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold shadow-xs transition">Reiniciar día (todo a Pendiente)</button>
             <button id="resetSampleDataBtn" class="w-full py-2 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 text-xs font-semibold">Reset to Mapa de Entrega 24 (39 stops)</button>
             <p class="text-[11px] text-slate-400">WhatsApp links open directly in WhatsApp (`wa.me`) with the message pre-filled for you to send. All state stays in your browser session.</p>
           </div>
@@ -778,6 +783,11 @@
           <p id="deliverStopComments" class="hidden text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 mt-1"></p>
         </div>
 
+        <label class="block text-[11px] font-semibold text-slate-600">
+          Monto en efectivo recibido ($ MXN)
+          <input id="deliverCashAmountInput" type="number" step="1" min="0" inputmode="decimal" placeholder="0" class="mt-1 w-full border border-emerald-200 bg-emerald-50/40 rounded-xl px-3 py-2 text-sm font-bold text-emerald-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/20" />
+        </label>
+
         <p class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Estado de pago</p>
         <div class="grid grid-cols-1 gap-2">
           <button type="button" data-pay="cash" class="pay-choice-btn w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-between shadow-sm transition">
@@ -827,6 +837,24 @@
             <span>Abrir WhatsApp ahora</span>
           </a>
           <button id="waModalCopyBtn" type="button" class="w-full py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold text-xs">Copiar mensaje</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Reset Day Confirm Modal (Admin only) -->
+  <div id="resetDayModal" class="hidden fixed inset-0 z-[1160] bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-sm overflow-hidden">
+      <div class="px-4 py-3 border-b border-amber-200 bg-amber-50 flex items-center justify-between">
+        <h3 class="text-sm font-bold text-amber-950">Reiniciar día</h3>
+        <button id="closeResetDayModalBtn" type="button" class="p-1 rounded-lg hover:bg-amber-100 text-amber-800"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+      <div class="p-4 space-y-3 text-xs text-slate-600">
+        <p>Esto pondrá <strong class="text-slate-900">todas las entregas y pagos en Pendiente</strong>, reiniciará <strong class="text-slate-900">kms recorridos</strong> y <strong class="text-slate-900">hora de salida</strong> de todos los conductores, y lo guardará en Google Sheets.</p>
+        <p class="text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg p-2">Tus <strong>usuarios, roles, nombres de conductores y templates</strong> se conservan intactos.</p>
+        <div class="flex items-center justify-end gap-2 pt-1">
+          <button id="cancelResetDayBtn" type="button" class="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 font-semibold">Cancelar</button>
+          <button id="confirmResetDayBtn" type="button" class="px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold">Sí, reiniciar día</button>
         </div>
       </div>
     </div>
@@ -915,6 +943,7 @@
         avgSpeedKmh: 28,
         stopServiceMin: 4,
         roadFactor: 1.32,
+        unitPrice: 0,
         alertThresholdMin: 5,
         depotLat: 25.67121,
         depotLng: -100.42221,
@@ -1372,6 +1401,14 @@
       } else {
         commEl.classList.add("hidden");
       }
+      const _cashIn = document.getElementById("deliverCashAmountInput");
+      if (_cashIn) {
+        const _unitP = Number(state.settings.unitPrice) || 0;
+        const _defAmt = (typeof s.cashAmount === "number" && s.cashAmount > 0)
+          ? s.cashAmount
+          : (_unitP > 0 ? (Number(s.qty) || 0) * _unitP : "");
+        _cashIn.value = _defAmt;
+      }
       document.getElementById("undoDeliverBtn").classList.toggle("hidden", s.status !== "delivered");
       document.getElementById("deliverModal").classList.remove("hidden");
       if (window.lucide) lucide.createIcons();
@@ -1383,6 +1420,13 @@
       s.status = "delivered";
       s.inProgress = false;
       s.paymentStatus = payStatus;
+      if (payStatus === "cash") {
+        const _raw = parseFloat((document.getElementById("deliverCashAmountInput") || {}).value);
+        const _unitP = Number(state.settings.unitPrice) || 0;
+        s.cashAmount = (!isNaN(_raw) && _raw >= 0) ? _raw : ((Number(s.qty) || 0) * _unitP);
+      } else {
+        s.cashAmount = 0;
+      }
       const drv = getDriver(s.driverId);
       if (drv && isMapped(s)) {
         recordDriverLocation(drv, s.lat, s.lng, "Entrega");
@@ -1546,7 +1590,8 @@
           deliveredCount: delivCnt,
           totalStops: stObjs.length,
           deliveredUnits: delivUnits,
-          totalUnits: totUnits
+          totalUnits: totUnits,
+          cashCollected: stObjs.filter(s => s.paymentStatus === "cash").reduce((a, s) => a + (typeof s.cashAmount === "number" && s.cashAmount > 0 ? s.cashAmount : (Number(s.qty) || 0) * (Number(state.settings.unitPrice) || 0)), 0)
         };
       });
       const config = {
@@ -1561,6 +1606,7 @@
         alertThresholdMin: state.settings.alertThresholdMin,
         depotLat: state.settings.depotLat,
         depotLng: state.settings.depotLng,
+        unitPrice: Number(state.settings.unitPrice) || 0,
         lang: state.settings.lang || "es",
         templates: state.settings.templates || DEFAULT_TEMPLATES
       };
@@ -1625,6 +1671,7 @@
             else if (pay.includes("transfer")) d.paymentStatus = "transfer";
             else if (pay.includes("no pag")) d.paymentStatus = "unpaid";
             else d.paymentStatus = "pending";
+          d.cashAmount = 0;
           });
         }
         if (Array.isArray(data.drivers)) {
@@ -1667,6 +1714,7 @@
           if (cfg.alertThresholdMin) state.settings.alertThresholdMin = Number(cfg.alertThresholdMin);
           if (typeof cfg.depotLat === "number") state.settings.depotLat = cfg.depotLat;
           if (typeof cfg.depotLng === "number") state.settings.depotLng = cfg.depotLng;
+          if (typeof cfg.unitPrice === "number" && !isNaN(cfg.unitPrice)) state.settings.unitPrice = cfg.unitPrice;
           if (cfg.lang === "es" || cfg.lang === "en") state.settings.lang = cfg.lang;
           if (cfg.templates && typeof cfg.templates === "object") {
             state.settings.templates = {
@@ -2870,6 +2918,10 @@ function doGet(e) {
         const stopObjs = drv.stops.map(getDelivery).filter(Boolean);
         const done = stopObjs.filter(s => s.status === "delivered").length;
         const cashCnt = stopObjs.filter(s => s.paymentStatus === "cash").length;
+        const _unitP = Number(state.settings.unitPrice) || 0;
+        const cashTotal = stopObjs
+          .filter(s => s.paymentStatus === "cash")
+          .reduce((a, s) => a + (typeof s.cashAmount === "number" && s.cashAmount > 0 ? s.cashAmount : (Number(s.qty) || 0) * _unitP), 0);
         const transCnt = stopObjs.filter(s => s.paymentStatus === "transfer").length;
         const unpaidCnt = stopObjs.filter(s => s.paymentStatus === "unpaid").length;
         const units = stopObjs.reduce((a, s) => a + (Number(s.qty) || 0), 0);
@@ -2935,10 +2987,13 @@ function doGet(e) {
               </button>
             </div>` : ""}
             ${(cashCnt || transCnt || unpaidCnt) ? `
-            <div class="flex flex-wrap items-center gap-1 mt-1.5 text-[9px] font-bold">
-              ${cashCnt ? `<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">Efec: ${cashCnt}</span>` : ""}
-              ${transCnt ? `<span class="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800">Transf: ${transCnt}</span>` : ""}
-              ${unpaidCnt ? `<span class="px-1.5 py-0.5 rounded bg-red-100 text-red-700">Debe: ${unpaidCnt}</span>` : ""}
+            <div class="flex flex-wrap items-center justify-between gap-1 mt-1.5 text-[9px] font-bold">
+              <div class="flex flex-wrap items-center gap-1">
+                ${cashCnt ? `<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">Efec: ${cashCnt}</span>` : ""}
+                ${transCnt ? `<span class="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800">Transf: ${transCnt}</span>` : ""}
+                ${unpaidCnt ? `<span class="px-1.5 py-0.5 rounded bg-red-100 text-red-700">Debe: ${unpaidCnt}</span>` : ""}
+              </div>
+              ${cashCnt ? `<span class="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-extrabold tabular-nums">Efectivo: $${cashTotal.toLocaleString("es-MX")}</span>` : ""}
             </div>` : ""}
             <div class="flex items-center justify-between gap-1 mt-1.5 pt-1.5 border-t border-slate-100 text-[10px] text-slate-500">
               <span class="truncate">Ubic: ${drv.lat.toFixed(4)}, ${drv.lng.toFixed(4)} · ${drv.lastLocationTime || "--"} (${drv.lastLocationSource || "HQ"})</span>
@@ -3272,6 +3327,8 @@ function doGet(e) {
       document.getElementById("depotLatInput").value = state.settings.depotLat;
       document.getElementById("depotLngInput").value = state.settings.depotLng;
       document.getElementById("roadFactorInput").value = state.settings.roadFactor;
+      const _upEl = document.getElementById("unitPriceInput");
+      if (_upEl) _upEl.value = state.settings.unitPrice > 0 ? state.settings.unitPrice : "";
 
       const sample = state.deliveries.find(isMapped) || state.deliveries[0];
       if (sample) {
@@ -3869,10 +3926,53 @@ function doGet(e) {
           state.settings.depotLng = lng;
         }
         if (!isNaN(rf) && rf >= 1 && rf <= 2) state.settings.roadFactor = rf;
+        const _upVal = parseFloat((document.getElementById("unitPriceInput") || {}).value);
+        state.settings.unitPrice = (!isNaN(_upVal) && _upVal >= 0) ? _upVal : 0;
+        pushStatusToSheet(null, null, true);
         optimizeRoutes(false);
         fitMapBounds();
         showToast("Depot updated & routes re-optimized", "success");
       });
+      const _resetDayModal = document.getElementById("resetDayModal");
+      const _resetDayBtn = document.getElementById("resetDayBtn");
+      if (_resetDayBtn) _resetDayBtn.addEventListener("click", () => {
+        if (!state.currentUser || state.currentUser.role !== "admin") return;
+        if (_resetDayModal) _resetDayModal.classList.remove("hidden");
+      });
+      const _closeResetDay = () => { if (_resetDayModal) _resetDayModal.classList.add("hidden"); };
+      const _closeRdb = document.getElementById("closeResetDayModalBtn");
+      const _cancelRdb = document.getElementById("cancelResetDayBtn");
+      const _confirmRdb = document.getElementById("confirmResetDayBtn");
+      if (_closeRdb) _closeRdb.addEventListener("click", _closeResetDay);
+      if (_cancelRdb) _cancelRdb.addEventListener("click", _closeResetDay);
+      if (_confirmRdb) _confirmRdb.addEventListener("click", () => {
+        if (!state.currentUser || state.currentUser.role !== "admin") return;
+        state.deliveries.forEach(d => {
+          d.status = "pending";
+          d.inProgress = false;
+          d.paymentStatus = "pending";
+          d.etaAlertSent = false;
+          d.etaAlertTriggered = false;
+          d.etaMsgSent = false;
+        });
+        state.drivers.forEach(drv => {
+          drv.status = "idle";
+          drv.kmTraveled = 0;
+          drv.departureAt = "";
+          drv.lastOdoLat = null;
+          drv.lastOdoLng = null;
+          drv.lat = state.settings.depotLat;
+          drv.lng = state.settings.depotLng;
+          drv.lastLocationSource = "HQ";
+        });
+        recalculateETAs();
+        safeSave();
+        renderAll();
+        _closeResetDay();
+        pushStatusToSheet(null, null, false);
+        showToast("Día reiniciado: todas las entregas están en Pendiente", "success");
+      });
+
       document.getElementById("resetSampleDataBtn").addEventListener("click", () => {
         try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
         initFromRawData();
