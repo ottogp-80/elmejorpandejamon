@@ -812,7 +812,7 @@
       <div class="p-4 space-y-3 text-xs">
         <div id="waModalLoading" class="py-4 text-center space-y-2">
           <div class="w-7 h-7 border-3 border-emerald-200 border-t-emerald-600 rounded-full animate-spin mx-auto"></div>
-          <p class="text-slate-600 font-medium">Obteniendo tu GPS y tiempo de manejo...</p>
+          <p class="text-slate-600 font-medium">Consultando tráfico real en Google Maps (hasta 8 s)...</p>
         </div>
         <div id="waModalReady" class="hidden space-y-3">
           <div class="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
@@ -2298,20 +2298,20 @@ function doGet(e) {
       const gmPromise = hookUrl
         ? fetchJsonWithTimeout(
             `${hookUrl}?action=eta&origLat=${encodeURIComponent(fromLat)}&origLng=${encodeURIComponent(fromLng)}&destLat=${encodeURIComponent(toLat)}&destLng=${encodeURIComponent(toLng)}`,
-            2400
+            8500
           ).then(data => (data && data.ok && typeof data.mins === "number")
-            ? { mins: Math.max(1, Math.round(data.mins)), km: Number(data.km) || roadKm(fromLat, fromLng, toLat, toLng), source: data.source || "Google Maps tráfico" }
+            ? { mins: Math.max(1, Math.round(data.mins)), km: Number(data.km) || roadKm(fromLat, fromLng, toLat, toLng), source: data.source || "Google Maps tráfico", hasTraffic: true }
             : null)
         : Promise.resolve(null);
 
       const osrmPromise = fetchJsonWithTimeout(
         `https://router.project-osrm.org/route/v1/driving/${fromLng},${fromLat};${toLng},${toLat}?overview=false`,
-        2400
+        4000
       ).then(data => (data && data.routes && data.routes[0] && typeof data.routes[0].duration === "number")
-        ? { mins: Math.max(1, Math.round(data.routes[0].duration / 60)), km: data.routes[0].distance / 1000, source: "ruta real" }
+        ? { mins: Math.max(1, Math.round(data.routes[0].duration / 60)), km: data.routes[0].distance / 1000, source: "OSRM sin tráfico", hasTraffic: false }
         : null);
 
-      // Ejecutar Google Maps y OSRM EN PARALELO para no bloquear al conductor en el celular
+      // Ejecutar Google Maps (hasta 8.5s para tráfico real) y OSRM EN PARALELO dentro del modal
       const [gmRes, osrmRes] = await Promise.all([gmPromise, osrmPromise]);
       if (gmRes) return gmRes;
       if (osrmRes) return osrmRes;
@@ -2321,7 +2321,8 @@ function doGet(e) {
       return {
         mins: Math.max(1, Math.round((km / speedKmh) * 60)),
         km,
-        source: "estimado"
+        source: "estimado sin tráfico",
+        hasTraffic: false
       };
     }
 
@@ -2344,13 +2345,13 @@ function doGet(e) {
       const openLink = document.getElementById("waModalOpenLink");
 
       title.textContent = type === "arrival" ? `5m Alert · ${s.name}` : `Avisar WA · ${s.name}`;
-      sub.textContent = "Calculando ETA real desde tu GPS...";
+      sub.textContent = "Consultando tráfico real en Google Maps...";
       loading.classList.remove("hidden");
       ready.classList.add("hidden");
       modal.classList.remove("hidden");
 
       let pos = { lat: drv ? drv.lat : state.settings.depotLat, lng: drv ? drv.lng : state.settings.depotLng, source: drv ? (drv.lastLocationSource || "HQ") : "HQ" };
-      let etaInfo = { mins: Math.max(1, Number(s.lastEtaMin) || 5), km: 0, source: "estimado" };
+      let etaInfo = { mins: Math.max(1, Number(s.lastEtaMin) || 5), km: 0, source: "estimado sin tráfico", hasTraffic: false };
       if (drv && isMapped(s)) {
         try {
           pos = await getFreshDriverPosition(drv, 1800);
@@ -2377,6 +2378,9 @@ function doGet(e) {
 
       sub.textContent = `Desde ${pos.source} · ${etaInfo.source}`;
       etaBadge.textContent = `${etaInfo.mins} min (${s.etaClock})`;
+      etaBadge.className = etaInfo.hasTraffic
+        ? "text-sm font-extrabold text-emerald-700 tabular-nums"
+        : "text-sm font-extrabold text-amber-700 tabular-nums";
       msgBox.value = msg;
       openLink.href = wa || "#";
       openLink.oninput = null;
