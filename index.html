@@ -160,10 +160,10 @@
 
       <!-- Quick Controls -->
       <div class="flex items-center gap-2 shrink-0">
-        <div id="userHeaderPill" class="hidden sm:flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-[11px]">
+        <div id="userHeaderPill" class="flex items-center gap-1 sm:gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-[11px] shrink-0">
           <span id="userRoleBadge" class="px-1.5 py-0.5 rounded bg-[#9a2204] text-white font-bold text-[9px] uppercase">Admin</span>
-          <span id="userEmailLabel" class="font-medium text-slate-700 max-w-[115px] truncate"></span>
-          <button id="logoutBtn" type="button" class="text-slate-400 hover:text-red-600 font-bold pl-1 border-l border-slate-200" title="Cerrar sesión">Salir</button>
+          <span id="userEmailLabel" class="hidden sm:inline font-medium text-slate-700 max-w-[115px] truncate"></span>
+          <button id="logoutBtn" type="button" class="text-red-600 sm:text-slate-500 hover:text-red-700 font-bold pl-1.5 border-l border-slate-200" title="Cerrar sesión">Salir</button>
         </div>
         <div class="admin-only hidden sm:flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1">
           <span class="text-[11px] font-medium text-slate-500">Drivers</span>
@@ -1480,7 +1480,9 @@
         stopServiceMin: state.settings.stopServiceMin,
         alertThresholdMin: state.settings.alertThresholdMin,
         depotLat: state.settings.depotLat,
-        depotLng: state.settings.depotLng
+        depotLng: state.settings.depotLng,
+        lang: state.settings.lang || "es",
+        templates: state.settings.templates || DEFAULT_TEMPLATES
       };
       return {
         sheetName: "Status en Vivo",
@@ -1579,6 +1581,13 @@
           if (cfg.alertThresholdMin) state.settings.alertThresholdMin = Number(cfg.alertThresholdMin);
           if (typeof cfg.depotLat === "number") state.settings.depotLat = cfg.depotLat;
           if (typeof cfg.depotLng === "number") state.settings.depotLng = cfg.depotLng;
+          if (cfg.lang === "es" || cfg.lang === "en") state.settings.lang = cfg.lang;
+          if (cfg.templates && typeof cfg.templates === "object") {
+            state.settings.templates = {
+              es: Object.assign({}, DEFAULT_TEMPLATES.es, cfg.templates.es || {}),
+              en: Object.assign({}, DEFAULT_TEMPLATES.en, cfg.templates.en || {})
+            };
+          }
         }
         const now = new Date();
         state.settings.lastSyncTime = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
@@ -3653,8 +3662,8 @@ function doGet(e) {
       });
 
       // Templates Tab
-      document.getElementById("langEsBtn").addEventListener("click", () => { state.settings.lang = "es"; safeSave(); renderTemplatesPanel(); renderAll(); });
-      document.getElementById("langEnBtn").addEventListener("click", () => { state.settings.lang = "en"; safeSave(); renderTemplatesPanel(); renderAll(); });
+      document.getElementById("langEsBtn").addEventListener("click", () => { state.settings.lang = "es"; safeSave(); renderTemplatesPanel(); renderAll(); pushStatusToSheet(null, null, true); });
+      document.getElementById("langEnBtn").addEventListener("click", () => { state.settings.lang = "en"; safeSave(); renderTemplatesPanel(); renderAll(); pushStatusToSheet(null, null, true); });
       document.getElementById("etaTemplateInput").addEventListener("input", e => {
         state.settings.templates[state.settings.lang].eta = e.target.value;
         const sample = state.deliveries.find(isMapped) || state.deliveries[0];
@@ -3701,13 +3710,15 @@ function doGet(e) {
       document.getElementById("saveTemplatesBtn").addEventListener("click", () => {
         safeSave();
         renderAll();
-        showToast("Templates saved", "success");
+        pushStatusToSheet(null, null, true);
+        showToast("Templates guardados y sincronizados con Config", "success");
       });
       document.getElementById("resetTemplatesBtn").addEventListener("click", () => {
         state.settings.templates = JSON.parse(JSON.stringify(DEFAULT_TEMPLATES));
         safeSave();
         renderTemplatesPanel();
-        showToast("Default templates restored", "info");
+        pushStatusToSheet(null, null, true);
+        showToast("Templates restaurados y sincronizados con Config", "info");
       });
       document.getElementById("applyDepotBtn").addEventListener("click", () => {
         const lat = parseFloat(document.getElementById("depotLatInput").value);
