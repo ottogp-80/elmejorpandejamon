@@ -160,6 +160,10 @@
 
       <!-- Quick Controls -->
       <div class="flex items-center gap-2 shrink-0">
+        <button id="syncSheetHeaderBtn" type="button" class="px-2.5 sm:px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm transition shrink-0 cursor-pointer" title="Descargar pedidos y estatus más recientes desde Google Sheets">
+          <span id="syncSheetHeaderIcon">🔄</span>
+          <span id="syncSheetHeaderLabel" class="hidden sm:inline">Sincronizar datos</span>
+        </button>
         <div id="userHeaderPill" class="flex items-center gap-1 sm:gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-[11px] shrink-0">
           <span id="userRoleBadge" class="px-1.5 py-0.5 rounded bg-[#9a2204] text-white font-bold text-[9px] uppercase">Admin</span>
           <span id="userEmailLabel" class="hidden sm:inline font-medium text-slate-700 max-w-[115px] truncate"></span>
@@ -1633,14 +1637,73 @@
     async function pullStatusFromSheet(silent = false) {
       const url = (state.settings.sheetsWebhookUrl || "").trim();
       if (!url) {
-        showToast("Pega primero la URL de Apps Script en Templates", "warning");
+        if (!silent) showToast("Pega primero la URL de Apps Script en Templates", "warning");
         return;
       }
+
+      const btn = document.getElementById("syncSheetHeaderBtn");
+      const icon = document.getElementById("syncSheetHeaderIcon");
+      const lbl = document.getElementById("syncSheetHeaderLabel");
+      if (btn) btn.disabled = true;
+      if (icon) icon.textContent = "⏳";
+      if (lbl) lbl.textContent = "Sincronizando...";
+
       try {
-        const res = await fetch(url);
+        // ?t= evita que Safari/Chrome en iPhone muestre datos viejos guardados en caché
+        const res = await fetch(url + (url.includes("?") ? "&" : "?") + "t=" + Date.now(), { cache: "no-store" });
         if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
-        if (Array.isArray(data.rows)) {
+
+        // 1. Si Apps Script envía `deliveries` (hoja 24.12.2026), reemplazar lista de pedidos
+        if (Array.isArray(data.deliveries) && data.deliveries.length > 0) {
+          const statusByName = {};
+          (data.rows || []).forEach(r => {
+            statusByName[String(r.name || "").trim().toLowerCase()] = r;
+          });
+
+          nextId = 1;
+          state.deliveries = data.deliveries.map(d => {
+            const prev = statusByName[String(d.name || "").trim().toLowerCase()];
+            const stStr = String(prev?.deliveryStatus || "").toLowerCase();
+            const payStr = String(prev?.paymentStatus || "").toLowerCase();
+
+            let status = "pending";
+            let inProgress = false;
+            if (stStr.includes("entregado")) { status = "delivered"; inProgress = false; }
+            else if (stStr.includes("camino")) { status = "pending"; inProgress = true; }
+
+            let paymentStatus = "pending";
+            if (payStr.includes("efectivo")) paymentStatus = "cash";
+            else if (payStr.includes("transfer")) paymentStatus = "transfer";
+            else if (payStr.includes("no pag")) paymentStatus = "unpaid";
+
+            const comments = d.comments || "";
+            return {
+              id: nextId++,
+              name: d.name,
+              qty: Number(d.qty) || 1,
+              zone: d.zone || "",
+              sheetRoute: d.sheetRoute || "",
+              address: d.address || "",
+              lat: typeof d.lat === "number" && !isNaN(d.lat) ? d.lat : null,
+              lng: typeof d.lng === "number" && !isNaN(d.lng) ? d.lng : null,
+              phone: String(d.phone || "").replace(/\D/g, ""),
+              comments,
+              driverId: null,
+              stopOrder: null,
+              status,
+              inProgress,
+              paymentStatus,
+              cashAmount: 0,
+              etaAlertSent: false,
+              etaAlertTriggered: false,
+              etaMsgSent: false,
+              lastEtaMin: null,
+              deadlineMin: parseDeadlineMinutes(comments)
+            };
+          });
+        } else if (Array.isArray(data.rows)) {
+          // Respaldo: si aún no se actualiza Code.gs, sincroniza estatus sobre la lista actual
           data.rows.forEach(r => {
             const d = state.deliveries.find(x => x.name.toLowerCase() === String(r.name || "").toLowerCase());
             if (!d) return;
@@ -1653,9 +1716,11 @@
             else if (pay.includes("transfer")) d.paymentStatus = "transfer";
             else if (pay.includes("no pag")) d.paymentStatus = "unpaid";
             else d.paymentStatus = "pending";
-          d.cashAmount = 0;
+            d.cashAmount = 0;
           });
         }
+
+        // 2. Conductores (GPS, kms recorridos y hora de salida)
         if (Array.isArray(data.drivers)) {
           data.drivers.forEach(dr => {
             const drv = state.drivers.find(x => x.name.toLowerCase() === String(dr.name || "").toLowerCase());
@@ -1673,6 +1738,8 @@
             }
           });
         }
+
+        // 3. Config (usuarios, roles, nombres de conductores, ajustes y plantillas)
         if (data.config && typeof data.config === "object") {
           const cfg = data.config;
           if (cfg.driverNames && typeof cfg.driverNames === "object") {
@@ -1705,15 +1772,33 @@
             };
           }
         }
+
         const now = new Date();
         state.settings.lastSyncTime = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
-        recalculateETAs();
-        safeSave();
-        renderAll();
-        if (!silent) showToast("Status y Config actualizados desde Google Sheets", "success");
+
+        // Si llegaron pedidos nuevos desde 24.12.2026, re-asignar rutas conservando posiciones GPS
+        if (Array.isArray(data.deliveries) && data.deliveries.length > 0) {
+          optimizeRoutes(true);
+        } else {
+          recalculateETAs();
+          safeSave();
+          renderAll();
+        }
+
+        if (icon) icon.textContent = "✅";
+        if (lbl) lbl.textContent = `Act. ${state.settings.lastSyncTime}`;
+        if (!silent) showToast(`Sincronizado desde Google Sheets (${state.deliveries.length} pedidos)`, "success");
         if (state.currentUser) applyRoleAndAuthUI();
       } catch (e) {
+        if (icon) icon.textContent = "⚠️";
+        if (lbl) lbl.textContent = "Error";
         if (!silent) showToast("Error al leer desde Google Sheets (verifica permisos 'Cualquiera')", "warning");
+      } finally {
+        if (btn) btn.disabled = false;
+        setTimeout(() => {
+          if (icon) icon.textContent = "🔄";
+          if (lbl) lbl.textContent = "Sincronizar datos";
+        }, 4000);
       }
     }
 
@@ -3584,6 +3669,8 @@ function doGet(e) {
       document.getElementById("mobileMenuBtn").addEventListener("click", () => {
         document.getElementById("mobileNav").classList.toggle("hidden");
       });
+      const _syncHeaderBtn = document.getElementById("syncSheetHeaderBtn");
+      if (_syncHeaderBtn) _syncHeaderBtn.addEventListener("click", () => pullStatusFromSheet(false));
 
       const changeDrivers = delta => {
         const next = Math.max(1, Math.min(10, state.settings.numDrivers + delta));
@@ -4041,6 +4128,11 @@ function doGet(e) {
       if (state.settings.sheetsWebhookUrl) {
         pullStatusFromSheet(true);
       }
+      setInterval(() => {
+        if (document.visibilityState === "visible" && state.settings.sheetsWebhookUrl) {
+          pullStatusFromSheet(true);
+        }
+      }, 60000);
     });
   </script>
 </body>
