@@ -732,11 +732,17 @@
         <button id="closeImportModalBtn" class="p-1 rounded-lg hover:bg-slate-100 text-slate-500"><i data-lucide="x" class="w-4 h-4"></i></button>
       </div>
       <div class="p-4 space-y-3 text-xs">
-        <p class="text-slate-600">Upload a <code class="bg-slate-100 px-1 rounded">.csv</code> file or paste rows copied from your <strong>Mapa de Entrega</strong> sheet (tab or comma separated).</p>
+        <p class="text-slate-600">Upload a <code class="bg-slate-100 px-1 rounded">.csv</code> file or paste rows copied from your <strong>Mapa de Entrega</strong> sheet (<strong>sin la columna Ruta</strong>, tab or comma separated).</p>
         <input id="csvFileInput" type="file" accept=".csv,.tsv,.txt" class="block w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-slate-900 file:text-white file:font-semibold hover:file:bg-slate-800" />
-        <textarea id="importTextarea" rows="7" placeholder="Nombre&#9;Cantidad&#9;Zona&#9;Ruta&#9;Direccion&#9;Coordenadas&#9;Whatsapp&#9;Llamar&#9;Telefono&#9;Comentarios" class="w-full border border-slate-200 rounded-lg p-2.5 font-mono text-[11px]"></textarea>
+        <textarea id="importTextarea" rows="7" placeholder="Nombre&#9;Cantidad&#9;Zona&#9;Direccion&#9;Coordenadas&#9;Whatsapp&#9;Llamar&#9;Telefono&#9;Comentarios" class="w-full border border-slate-200 rounded-lg p-2.5 font-mono text-[11px]"></textarea>
+        <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+          <label for="importNumRoutes" class="text-xs font-semibold text-slate-700">
+            Número de rutas a asignar:
+          </label>
+          <input id="importNumRoutes" type="number" min="1" max="10" step="1" value="4" class="w-16 border border-slate-300 rounded-lg px-2 py-1 text-xs font-bold text-slate-900 text-center bg-white" />
+        </div>
         <label class="flex items-center gap-2 text-slate-700 cursor-pointer">
-          <input type="checkbox" id="importReplaceChk" class="rounded border-slate-300" />
+          <input type="checkbox" id="importReplaceChk" checked class="rounded border-slate-300" />
           <span>Replace current delivery list (unchecked appends)</span>
         </label>
         <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
@@ -3451,7 +3457,7 @@ function doGet(e) {
       showToast("Click on the map to pick coordinates", "info");
     }
 
-    function parseAndImportText(text, replace) {
+    function parseAndImportText(text, replace, numRoutes = null) {
       const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
       if (lines.length === 0) {
         showToast("No rows found to import", "warning");
@@ -3474,7 +3480,10 @@ function doGet(e) {
 
       let startIdx = 0;
       const header = splitLine(lines[0]).map(h => h.toLowerCase());
-      if (header.some(h => h.includes("nombre") || h.includes("name"))) startIdx = 1;
+      const hasHeader = header.some(h => h.includes("nombre") || h.includes("name"));
+      // Detectar si viene la columna Ruta (por defecto se asume que NO viene)
+      const hasRouteCol = hasHeader && header.some(h => h.includes("ruta") || h.includes("route"));
+      if (hasHeader) startIdx = 1;
 
       const imported = [];
       for (let i = startIdx; i < lines.length; i++) {
@@ -3483,14 +3492,18 @@ function doGet(e) {
         if (!name) continue;
         const qty = parseInt(cols[1], 10) || 1;
         const zone = cols[2] || "";
-        const sheetRoute = cols[3] || "";
-        const address = cols[4] || "";
-        const coordStr = cols[5] || "";
+
+        // Si NO trae columna Ruta, Dirección/Coords/Teléfono/Comentarios se recorren 1 posición
+        const offset = hasRouteCol ? 1 : 0;
+        const sheetRoute = hasRouteCol ? (cols[3] || "") : "";
+        const address = cols[3 + offset] || "";
+        const coordStr = cols[4 + offset] || "";
         let lat = null, lng = null;
         const cm = coordStr.match(/(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/);
         if (cm) { lat = parseFloat(cm[1]); lng = parseFloat(cm[2]); }
-        const phone = (cols[8] || cols[6] || "").replace(/\D/g, "");
-        const comments = cols[9] || "";
+        const phone = (cols[7 + offset] || cols[5 + offset] || "").replace(/\D/g, "");
+        const comments = cols[8 + offset] || "";
+
         imported.push({
           id: nextId++,
           name, qty, zone, sheetRoute, address, lat, lng,
@@ -3506,14 +3519,35 @@ function doGet(e) {
         showToast("Could not parse valid rows", "warning");
         return;
       }
+
       if (replace) state.deliveries = imported;
       else state.deliveries = state.deliveries.concat(imported);
 
+      // Aplicar número de rutas indicado y optimizar automáticamente
+      if (numRoutes && numRoutes >= 1 && numRoutes <= 10) {
+        state.settings.numDrivers = numRoutes;
+      }
+      state.settings.routeMode = "auto";
+      const modeSel = document.getElementById("routeModeSelect");
+      if (modeSel) modeSel.value = "auto";
+
       document.getElementById("importModal").classList.add("hidden");
       document.getElementById("importTextarea").value = "";
+
       optimizeRoutes(false);
+
+      // Escribir la ruta asignada ("Ruta 1", "Ruta 2", ...) en cada entrega
+      state.deliveries.forEach(d => {
+        if (d.driverId) {
+          d.sheetRoute = `Ruta ${d.driverId}`;
+        }
+      });
+
+      safeSave();
+      renderAll();
       fitMapBounds();
-      showToast(`Imported ${imported.length} deliveries`, "success");
+      pushStatusToSheet(null, null, true);
+      showToast(`Importadas ${imported.length} entregas en ${state.settings.numDrivers} rutas`, "success");
     }
 
     function exportCSV() {
@@ -3777,6 +3811,8 @@ function doGet(e) {
       });
       document.getElementById("copyAppsScriptBtn").addEventListener("click", () => copyText(getAppsScriptCode()));
       document.getElementById("openImportModalBtn").addEventListener("click", () => {
+        const numInput = document.getElementById("importNumRoutes");
+        if (numInput) numInput.value = state.settings.numDrivers || 4;
         document.getElementById("importModal").classList.remove("hidden");
       });
 
@@ -3882,7 +3918,13 @@ function doGet(e) {
         reader.readAsText(file);
       });
       document.getElementById("runImportBtn").addEventListener("click", () => {
-        parseAndImportText(document.getElementById("importTextarea").value, document.getElementById("importReplaceChk").checked);
+        const numVal = parseInt(document.getElementById("importNumRoutes").value, 10);
+        const numRoutes = (!isNaN(numVal) && numVal >= 1 && numVal <= 10) ? numVal : (state.settings.numDrivers || 4);
+        parseAndImportText(
+          document.getElementById("importTextarea").value,
+          document.getElementById("importReplaceChk").checked,
+          numRoutes
+        );
       });
 
       // Templates Tab
