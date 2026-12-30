@@ -454,6 +454,8 @@
         </button>
       </div>
 
+      <div id="routeBalanceBar" class="flex flex-wrap items-center gap-2 text-xs"></div>
+
       <div class="bg-white rounded-xl border border-slate-200 overflow-hidden">
         <div class="overflow-x-auto thin-scroll">
           <table class="w-full text-left border-collapse text-xs min-w-[820px]">
@@ -1145,7 +1147,7 @@
       for (let i = 0; i < n; i++) {
         list.push({
           id: i + 1,
-          name: (state.settings.driverNames && state.settings.driverNames[i + 1]) ? state.settings.driverNames[i + 1] : `Driver ${i + 1}`,
+          name: (state.settings.driverNames && state.settings.driverNames[i + 1]) ? state.settings.driverNames[i + 1] : `Ruta ${i + 1}`,
           color: DRIVER_COLORS[i % DRIVER_COLORS.length],
           lat: state.settings.depotLat,
           lng: state.settings.depotLng,
@@ -3217,6 +3219,64 @@ function doGet(e) {
       if ([...sel.options].some(o => o.value === current)) sel.value = current;
     }
 
+    function assignDriverNameToRoute(routeId, newName) {
+      const drv = getDriver(routeId);
+      if (!drv) return;
+      const cleanName = (newName || "").trim() || `Ruta ${routeId}`;
+      if (!state.settings.driverNames) state.settings.driverNames = {};
+      state.settings.driverNames[routeId] = cleanName;
+      drv.name = cleanName;
+      safeSave();
+      renderAll();
+      pushStatusToSheet(null, null, true);
+      showToast(`Ruta ${routeId} asignada a ${cleanName}`, "success");
+    }
+
+    function reassignStopRoute(stopId, newDriverId) {
+      const s = getDelivery(stopId);
+      const targetDrv = getDriver(newDriverId);
+      if (!s || !targetDrv) return;
+      if (s.driverId === newDriverId) return;
+
+      // Remove from previous driver
+      const oldDrv = getDriver(s.driverId);
+      if (oldDrv) {
+        oldDrv.stops = oldDrv.stops.filter(id => id !== s.id);
+      }
+
+      // Assign to new driver
+      s.driverId = newDriverId;
+      s.sheetRoute = `Ruta ${newDriverId}`;
+      if (!targetDrv.stops.includes(s.id) && isMapped(s)) {
+        targetDrv.stops.push(s.id);
+      }
+
+      // Re-order stops (TSP + deadlines) only inside affected drivers so manual balance stays intact
+      const affected = [oldDrv, targetDrv].filter(Boolean);
+      for (const drv of affected) {
+        const stopObjs = drv.stops.map(id => getDelivery(id)).filter(Boolean);
+        let ordered = [];
+        if (state.settings.prioritizeDeadlines) {
+          const urgent = stopObjs.filter(st => st.deadlineMin !== null).sort((a, b) => a.deadlineMin - b.deadlineMin);
+          const normal = stopObjs.filter(st => st.deadlineMin === null);
+          const orderedUrgent = solveTSP(urgent, state.settings.depotLat, state.settings.depotLng);
+          const lastU = orderedUrgent.length > 0 ? orderedUrgent[orderedUrgent.length - 1] : { lat: state.settings.depotLat, lng: state.settings.depotLng };
+          const orderedNormal = solveTSP(normal, lastU.lat, lastU.lng);
+          ordered = orderedUrgent.concat(orderedNormal);
+        } else {
+          ordered = solveTSP(stopObjs, state.settings.depotLat, state.settings.depotLng);
+        }
+        drv.stops = ordered.map(st => st.id);
+        ordered.forEach((st, idx) => { st.stopOrder = idx + 1; });
+      }
+
+      recalculateETAs();
+      safeSave();
+      renderAll();
+      pushStatusToSheet(s, targetDrv, true);
+      showToast(`${s.name} movido a ${targetDrv.name} (Ruta ${newDriverId})`, "success");
+    }
+
     function renderDeliveriesTable() {
       const q = (document.getElementById("searchInput").value || "").toLowerCase().trim();
       const drvFilter = document.getElementById("filterDriverSelect").value;
@@ -3237,6 +3297,45 @@ function doGet(e) {
         return true;
       });
 
+      const balBar = document.getElementById("routeBalanceBar");
+      if (balBar) {
+        balBar.innerHTML = state.drivers.map(dr => {
+          const stObjs = (dr.stops || []).map(getDelivery).filter(Boolean);
+          const totUnits = stObjs.reduce((a, s) => a + (Number(s.qty) || 0), 0);
+          const assignedName = (state.settings.driverNames && state.settings.driverNames[dr.id]) ? state.settings.driverNames[dr.id] : "";
+          const driverUsers = (state.settings.users || []).filter(u => u.role === "driver" && u.name);
+          const uniqueDriverNames = [...new Set(driverUsers.map(u => u.name.trim()).filter(Boolean))];
+          return `<div class="flex flex-wrap items-center gap-1.5 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 shadow-xs">
+            <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${dr.color}"></span>
+            <span class="font-extrabold text-slate-900">Ruta ${dr.id}</span>
+            <span class="text-slate-300">|</span>
+            <input type="text" list="driverNamesDatalist" data-route-name-id="${dr.id}" value="${escapeHtml(assignedName)}" placeholder="Asignar conductor..." class="route-driver-name-input w-28 sm:w-32 text-[11px] font-semibold border border-slate-200 rounded px-1.5 py-0.5 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900/15" />
+            <span class="text-slate-300">·</span>
+            <span class="font-semibold text-slate-700">${stObjs.length} ent.</span>
+            <span class="text-slate-300">·</span>
+            <span class="font-semibold text-amber-700">${totUnits} panes</span>
+            <span class="text-slate-300">·</span>
+            <span class="text-slate-500">${(dr.totalDistKm || 0).toFixed(1)} km</span>
+          </div>`;
+        }).join("");
+        const _driverUsers = (state.settings.users || []).filter(u => u.name && u.name.trim());
+        const _uniqueNames = [...new Set(_driverUsers.map(u => u.name.trim()))];
+        if (!document.getElementById("driverNamesDatalist")) {
+          const dl = document.createElement("datalist");
+          dl.id = "driverNamesDatalist";
+          document.body.appendChild(dl);
+        }
+        document.getElementById("driverNamesDatalist").innerHTML = _uniqueNames.map(n => `<option value="${escapeHtml(n)}"></option>`).join("");
+        balBar.querySelectorAll(".route-driver-name-input").forEach(inp => {
+          inp.addEventListener("change", () => assignDriverNameToRoute(Number(inp.dataset.routeNameId), inp.value));
+          inp.addEventListener("keydown", e => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              inp.blur();
+            }
+          });
+        });
+      }
       const tbody = document.getElementById("deliveriesTableBody");
       if (filtered.length === 0) {
         tbody.innerHTML = `<tr><td colspan="7" class="py-8 text-center text-slate-400">No deliveries match your filter.</td></tr>`;
@@ -3265,7 +3364,16 @@ function doGet(e) {
             </td>
             <td class="py-2.5 px-3">
               ${drv
-                ? `<div class="font-semibold" style="color:${drv.color}">${drv.name}</div>
+                ? `<div class="flex items-center gap-1.5 mb-0.5">
+                     <span class="w-2 h-2 rounded-full shrink-0" style="background:${drv.color}"></span>
+                     <select data-reassign-stop="${d.id}" class="reassign-route-sel text-[11px] font-bold border border-slate-200 rounded-md px-1.5 py-0.5 bg-white text-slate-800 cursor-pointer focus:outline-none focus:ring-2 focus:ring-slate-900/15" style="color:${drv.color}">
+                       ${state.drivers.map(dr => {
+                         const dName = (state.settings.driverNames && state.settings.driverNames[dr.id]) ? state.settings.driverNames[dr.id] : "";
+                         const label = dName ? `Ruta ${dr.id} · ${dName}` : `Ruta ${dr.id}`;
+                         return `<option value="${dr.id}" ${dr.id === drv.id ? "selected" : ""}>${escapeHtml(label)}</option>`;
+                       }).join("")}
+                     </select>
+                   </div>
                    <div class="text-[10px] text-slate-500 flex items-center gap-1 flex-wrap">${d.status === "delivered" ? `<span>Entregado</span> ${getPaymentBadge(d.paymentStatus)}` : `${d.inProgress ? '<span class="text-blue-600 font-bold">En camino</span> · ' : ""}ETA ${d.etaClock || "--"} (${d.lastEtaMin ?? "--"}m)`}</div>`
                 : `<button data-pin-id="${d.id}" class="pin-on-map-btn text-[10px] px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold hover:bg-amber-200">Pin on map</button>`
               }
@@ -3284,6 +3392,7 @@ function doGet(e) {
 
       tbody.querySelectorAll(".table-edit-btn").forEach(b => b.addEventListener("click", () => openEditModal(Number(b.dataset.editId))));
       tbody.querySelectorAll(".pin-on-map-btn").forEach(b => b.addEventListener("click", () => startMapPick(Number(b.dataset.pinId))));
+      tbody.querySelectorAll(".reassign-route-sel").forEach(sel => sel.addEventListener("change", () => reassignStopRoute(Number(sel.dataset.reassignStop), Number(sel.value))));
     }
 
     function renderAlertsQueue() {
@@ -3523,10 +3632,11 @@ function doGet(e) {
       if (replace) state.deliveries = imported;
       else state.deliveries = state.deliveries.concat(imported);
 
-      // Aplicar número de rutas indicado y optimizar automáticamente
+      // Aplicar número de rutas indicado y dejarlas como Ruta 1..n listas para asignar conductor
       if (numRoutes && numRoutes >= 1 && numRoutes <= 10) {
         state.settings.numDrivers = numRoutes;
       }
+      state.settings.driverNames = {};
       state.settings.routeMode = "auto";
       const modeSel = document.getElementById("routeModeSelect");
       if (modeSel) modeSel.value = "auto";
@@ -3547,7 +3657,7 @@ function doGet(e) {
       renderAll();
       fitMapBounds();
       pushStatusToSheet(null, null, true);
-      showToast(`Importadas ${imported.length} entregas en ${state.settings.numDrivers} rutas`, "success");
+      showToast(`Importadas ${imported.length} entregas en Ruta 1 a Ruta ${state.settings.numDrivers}. Asigna cada conductor arriba.`, "success");
     }
 
     function exportCSV() {
